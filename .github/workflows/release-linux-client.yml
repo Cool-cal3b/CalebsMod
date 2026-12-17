@@ -117,6 +117,19 @@ jobs:
       VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the release version is still current
+        run: |
+          set -euo pipefail
+          version_file=calebs-mod-server/CalebsModClientVersion-linux.txt
+          git fetch origin main
+          if ! git diff --quiet HEAD FETCH_HEAD -- "$version_file"; then
+            echo "The Linux release version changed since this workflow started. Run it again from main." >&2
+            exit 1
+          fi
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: CalebsModClient-linux-*
