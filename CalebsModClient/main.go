@@ -9,10 +9,14 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/linux"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
+
+//go:embed build/appicon.png
+var appIcon []byte
 
 func main() {
 	if notificationagent.IsAgentMode() {
@@ -40,6 +44,11 @@ func main() {
 		// Matches --bg in the frontend so the window does not flash a
 		// different colour before the web view paints.
 		BackgroundColour: &options.RGBA{R: 244, G: 242, B: 236, A: 1},
+		Linux: &linux.Options{
+			Icon:             appIcon,
+			ProgramName:      "com.calebwash.calebsmod.client",
+			WebviewGpuPolicy: linux.WebviewGpuPolicyNever,
+		},
 		OnStartup: func(ctx context.Context) {
 			app.startup(ctx)
 			admin.startup(ctx)

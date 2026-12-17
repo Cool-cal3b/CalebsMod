@@ -175,6 +175,9 @@ func FetchLatestRelease() (ReleaseInfo, error) {
 	if release.Version == "" || release.DownloadURL == "" {
 		return release, fmt.Errorf("server returned an incomplete release")
 	}
+	if runtime.GOOS == "linux" && release.Sha256 == "" {
+		return release, fmt.Errorf("server did not publish a checksum for the Linux release")
+	}
 	return release, nil
 }
 
@@ -229,6 +232,13 @@ func ApplyClientUpdate() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("could not locate the running client: %w", err)
 	}
+	target := installTarget(exePath)
+	installDir := filepath.Dir(target)
+	unlock, err := lockClientUpdate(installDir)
+	if err != nil {
+		return "", fmt.Errorf("could not lock the client installation: %w", err)
+	}
+	defer unlock()
 
 	release, err := FetchLatestRelease()
 	if err != nil {
@@ -240,13 +250,8 @@ func ApplyClientUpdate() (string, error) {
 		return "", fmt.Errorf("no newer version to install (installed %s, server has %s)", current, release.Version)
 	}
 
-	// What gets replaced: the .exe on Windows, the .app bundle on macOS.
-	target := installTarget(exePath)
-	installDir := filepath.Dir(target)
-	staging := filepath.Join(installDir, updateStagingDir)
-
-	os.RemoveAll(staging)
-	if err := os.MkdirAll(staging, 0755); err != nil {
+	staging, err := os.MkdirTemp(installDir, updateStagingDir+"-")
+	if err != nil {
 		return "", fmt.Errorf("could not create the update folder: %w", err)
 	}
 	defer os.RemoveAll(staging)
@@ -277,9 +282,14 @@ func ApplyClientUpdate() (string, error) {
 	}
 
 	reportUpdateProgress("installing", 0, 0)
-	if err := swapExecutable(target, newExe); err != nil {
+	swap := swapExecutable
+	if runtime.GOOS == "linux" {
+		// Linux can atomically replace a running executable.
+		swap = os.Rename
+	}
+	if err := swap(target, newExe); err != nil {
 		_ = EnsureNotificationAgentRunning()
-		return "", err
+		return "", fmt.Errorf("could not replace the installed client: %w", err)
 	}
 
 	if err := writeInstalledVersion(release.Version); err != nil {
@@ -428,10 +438,7 @@ func verifyReleaseZip(path, expectedSha256 string) error {
 // the walk cannot simply skip directories the way the Windows search does.
 func findClientExecutable(dir string) string {
 	wantBundle := runtime.GOOS == "darwin"
-	wantName := strings.ToLower(ClientExeNameWindows)
-	if wantBundle {
-		wantName = strings.ToLower(ClientAppNameDarwin)
-	}
+	wantName := strings.ToLower(ClientAppName())
 
 	var exact, fallback string
 
@@ -460,6 +467,9 @@ func findClientExecutable(dir string) string {
 		if info.IsDir() {
 			return nil
 		}
+		if runtime.GOOS == "linux" && (!info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0) {
+			return nil
+		}
 		if name == wantName {
 			exact = path
 			return filepath.SkipAll
@@ -468,7 +478,7 @@ func findClientExecutable(dir string) string {
 		// `wails dev` build has shipped in a zip before. It sorts ahead of the
 		// real exe, and it exits immediately without a dev server, so taking
 		// the first fuzzy match installed a client that would not start.
-		if fallback == "" && strings.HasSuffix(name, ".exe") &&
+		if runtime.GOOS == "windows" && fallback == "" && strings.HasSuffix(name, ".exe") &&
 			strings.Contains(name, "calebsmod") && !strings.Contains(name, "-dev") {
 			fallback = path
 		}

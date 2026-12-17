@@ -145,9 +145,12 @@ jobs:
           ditto -x -k "${{ steps.package.outputs.zip }}" /tmp/verify
 
           APP=$(find /tmp/verify -maxdepth 1 -name '*.app' | head -1)
-          BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+          PLIST="$APP/Contents/Info.plist"
+          BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")"
+          ICON="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$PLIST")"
 
           test -x "$BIN" || { echo "Extracted bundle has no executable at $BIN" >&2; exit 1; }
+          test -s "$APP/Contents/Resources/${ICON%.icns}.icns" || { echo "Extracted bundle is missing its Dock icon" >&2; exit 1; }
           codesign --verify --verbose "$APP"
           echo "Bundle verified: $BIN"
 

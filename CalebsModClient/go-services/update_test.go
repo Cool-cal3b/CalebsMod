@@ -206,13 +206,17 @@ func TestFindClientExecutable(t *testing.T) {
 	if err := os.MkdirAll(nested, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(nested, "CalebsModClient.exe"), []byte("BINARY"), 0755); err != nil {
+	target := filepath.Join(nested, ClientAppName())
+	if ClientAppName() == ClientAppNameDarwin {
+		if err := os.Mkdir(target, 0755); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.WriteFile(target, []byte("BINARY"), 0755); err != nil {
 		t.Fatal(err)
 	}
 
-	found := findClientExecutable(dir)
-	if filepath.Base(found) != "CalebsModClient.exe" {
-		t.Errorf("findClientExecutable = %q, want the nested CalebsModClient.exe", found)
+	if found := findClientExecutable(dir); found != target {
+		t.Errorf("findClientExecutable = %q, want %q", found, target)
 	}
 }
 
@@ -233,6 +237,9 @@ func TestFindClientExecutableIgnoresUnrelatedBinaries(t *testing.T) {
 // "CalebsModClient.exe" ('-' is 0x2D, '.' is 0x2E), so the updater installed a
 // binary that exits immediately with no dev server behind it.
 func TestFindClientExecutableIgnoresDevBuild(t *testing.T) {
+	if ClientAppName() != ClientExeNameWindows {
+		t.Skip("Windows release layout")
+	}
 	dir := t.TempDir()
 	for _, name := range []string{"CalebsModClient-dev.exe", "CalebsModClient.exe"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("BINARY"), 0755); err != nil {
@@ -255,6 +262,24 @@ func TestFindClientExecutableRejectsDevBuildAlone(t *testing.T) {
 
 	if found := findClientExecutable(dir); found != "" {
 		t.Errorf("findClientExecutable = %q, want empty for a release holding only a dev build", found)
+	}
+}
+
+func TestFindLinuxClientExecutableRequiresExecutablePermission(t *testing.T) {
+	if ClientAppName() != ClientExeNameLinux {
+		t.Skip("Linux release layout")
+	}
+	dir := t.TempDir()
+	for _, name := range []string{ClientExeNameWindows, ClientExeNameLinux + "-dev"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("BINARY"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, ClientExeNameLinux), []byte("BINARY"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if found := findClientExecutable(dir); found != "" {
+		t.Fatalf("findClientExecutable = %q, want no compatible executable", found)
 	}
 }
 
