@@ -1,0 +1,168 @@
+name: Release Linux client
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_upload:
+        description: Build and package without uploading to S3
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/release-linux-client.yml'
+      - 'CalebsModClient/**'
+      - 'calebs-mod-bootstrapper/install-linux.sh'
+      - 'calebs-mod-server/CalebsModClientVersion-linux.txt'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-linux-${{ github.ref }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: bash -n calebs-mod-bootstrapper/install-linux.sh
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: CalebsModClient/go.mod
+          cache-dependency-path: CalebsModClient/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+
+      - name: Install Wails and Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev zip unzip
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Compute the next Linux version
+        id: version
+        run: |
+          set -euo pipefail
+          current=$(tr -d '[:space:]' < calebs-mod-server/CalebsModClientVersion-linux.txt)
+          [[ "$current" =~ ^([0-9]+)\.([0-9]{2})$ ]]
+          major=$((10#${BASH_REMATCH[1]}))
+          minor=$((10#${BASH_REMATCH[2]} + 1))
+          printf 'next=%d.%02d\n' "$((major + minor / 100))" "$((minor % 100))" >> "$GITHUB_OUTPUT"
+
+      - name: Test and build the client
+        working-directory: CalebsModClient
+        run: |
+          go test ./go-services
+          wails build -platform "linux/$ARCH" -tags webkit2_41 -clean
+
+      - name: Package and verify the Linux client
+        env:
+          VERSION: ${{ steps.version.outputs.next }}
+        run: |
+          set -euo pipefail
+          mkdir dist-linux
+          cp CalebsModClient/build/bin/CalebsModClient dist-linux/
+          cp CalebsModClient/build/appicon.png dist-linux/calebsmod.png
+          cd dist-linux
+          archive="CalebsModClient-$VERSION-linux-$ARCH.zip"
+          zip "$archive" CalebsModClient calebsmod.png
+          sha256sum "$archive" | cut -d' ' -f1 > "$archive.sha256"
+          unzip -q "$archive" -d "$RUNNER_TEMP/verify-linux"
+          test -x "$RUNNER_TEMP/verify-linux/CalebsModClient"
+          test -s "$RUNNER_TEMP/verify-linux/calebsmod.png"
+          libraries=$(ldd "$RUNNER_TEMP/verify-linux/CalebsModClient")
+          if [[ "$libraries" == *'not found'* ]]; then
+            printf '%s\n' "$libraries" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: CalebsModClient-linux-${{ matrix.arch }}
+          path: dist-linux/*.zip*
+          if-no-files-found: error
+
+      - name: Stage the Bash installer
+        if: matrix.arch == 'amd64'
+        run: cp calebs-mod-bootstrapper/install-linux.sh dist-linux/install-calebsmod-linux.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: matrix.arch == 'amd64'
+        with:
+          name: CalebsModInstaller-linux-script
+          path: dist-linux/install-calebsmod-linux.sh
+          if-no-files-found: error
+
+    outputs:
+      version: ${{ steps.version.outputs.next }}
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.skip_upload
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the release version is still current
+        run: |
+          set -euo pipefail
+          version_file=calebs-mod-server/CalebsModClientVersion-linux.txt
+          git fetch origin main
+          if ! git diff --quiet HEAD FETCH_HEAD -- "$version_file"; then
+            echo "The Linux release version changed since this workflow started. Run it again from main." >&2
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: CalebsModClient-linux-*
+          path: dist-linux
+          merge-multiple: true
+
+      - name: Upload both Linux builds and checksums
+        working-directory: dist-linux
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: us-west-1
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            archive="CalebsModClient-$VERSION-linux-$arch.zip"
+            printf '%s  %s\n' "$(cat "$archive.sha256")" "$archive" | sha256sum --check
+          done
+          for arch in amd64 arm64; do
+            archive="CalebsModClient-$VERSION-linux-$arch.zip"
+            key="s3://calebsmod-downloads/client-releases/$archive"
+            aws s3 cp "$archive" "$key" --no-progress
+            aws s3 cp "$archive.sha256" "$key.sha256" --no-progress
+          done
+
+      - name: Publish the version
+        run: |
+          set -euo pipefail
+          version_file=calebs-mod-server/CalebsModClientVersion-linux.txt
+          printf '%s\n' "$VERSION" > "$version_file"
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add "$version_file"
+          git commit -m "Release Linux client $VERSION"
+          git pull --rebase origin main
+          git push origin HEAD:main

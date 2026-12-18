@@ -508,7 +508,7 @@ func getPrismLauncherPath() (string, error) {
 // selectPrismAsset picks the right PrismLauncher release asset for the running
 // platform, returning its URL and filename (empty when nothing matches).
 //
-// The two platforms publish quite different things. Windows ships several
+// The platforms publish quite different things. Windows ships several
 // per-toolchain zips and we want the portable one, never the "setup"
 // installer. macOS ships a single universal archive covering both Intel and
 // Apple Silicon, so there is no architecture to match there.
@@ -568,6 +568,25 @@ func selectPrismAsset(release *GitHubRelease) (url string, name string) {
 		}
 
 		return legacyURL, legacyName
+
+	case "linux":
+		// Prism names its x86-64 portable archive without an architecture
+		// suffix. The ARM64 archive explicitly includes "aarch64".
+		var prefix string
+		switch arch {
+		case "amd64":
+			prefix = "prismlauncher-linux-qt6-portable-"
+		case "arm64":
+			prefix = "prismlauncher-linux-aarch64-qt6-portable-"
+		default:
+			return "", ""
+		}
+		for _, asset := range release.Assets {
+			lower := strings.ToLower(asset.Name)
+			if strings.HasPrefix(lower, prefix) && strings.HasSuffix(lower, ".tar.gz") {
+				return asset.BrowserDownloadURL, asset.Name
+			}
+		}
 	}
 
 	return "", ""
@@ -590,8 +609,13 @@ func downloadAndInstallPrism(destPath string) error {
 			runtime.GOOS, runtime.GOARCH, availableAssets)
 	}
 
-	tempDir := os.TempDir()
-	archivePath := filepath.Join(tempDir, assetName)
+	tempDir, err := os.MkdirTemp("", "calebsmod-prism-")
+	if err != nil {
+		return fmt.Errorf("failed to create download directory: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	archivePath := filepath.Join(tempDir, filepath.Base(assetName))
 
 	if err := downloadFile(archivePath, downloadURL); err != nil {
 		return fmt.Errorf("failed to download: %w", err)
@@ -610,7 +634,9 @@ func downloadAndInstallPrism(destPath string) error {
 		return fmt.Errorf("failed to extract %s: %w", assetName, err)
 	}
 
-	os.Remove(archivePath)
+	if _, err := os.Stat(PrismExecutablePath(destPath)); err != nil {
+		return fmt.Errorf("release did not contain the PrismLauncher executable: %w", err)
+	}
 	return nil
 }
 
@@ -639,6 +665,9 @@ func downloadFile(filepath string, url string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download returned status %d", resp.StatusCode)
+	}
 
 	out, err := os.Create(filepath)
 	if err != nil {

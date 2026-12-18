@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { DockerService } from '../docker/docker.service';
 import { RconService } from '../rcon/rcon.service';
 import { WorldService } from '../worlds/world.service';
@@ -16,18 +16,22 @@ import {
 const CLOUDFLARE_DOMAIN = 'calebwash.com';
 const CLOUDFLARE_SUBDOMAIN = 'mc';
 
-// Windows and macOS releases are built on different machines at different
-// times, so each carries its own version number. A shared one would advertise
-// a build that does not exist yet for the other platform.
+// Each OS has its own release version. Both Linux architectures are published
+// together and read the same version file.
 //
 // Windows keeps the original, unsuffixed names. Every bootstrapper already in
 // the wild sends no platform at all and must keep resolving to exactly what it
 // resolved to before, so 'windows' is both the default and the empty suffix.
-export type ClientPlatform = 'windows' | 'mac';
+type ClientPlatform = 'windows' | 'mac' | 'linux-amd64' | 'linux-arm64';
 
-const CLIENT_PLATFORMS: Record<ClientPlatform, { suffix: string }> = {
-  windows: { suffix: '' },
-  mac: { suffix: '-mac' },
+const CLIENT_PLATFORMS: Record<
+  ClientPlatform,
+  { versionSuffix: string; archiveSuffix: string }
+> = {
+  windows: { versionSuffix: '', archiveSuffix: '' },
+  mac: { versionSuffix: '-mac', archiveSuffix: '-mac' },
+  'linux-amd64': { versionSuffix: '-linux', archiveSuffix: '-linux-amd64' },
+  'linux-arm64': { versionSuffix: '-linux', archiveSuffix: '-linux-arm64' },
 };
 
 // The platform reaches us as a query string and is interpolated into a file
@@ -36,7 +40,7 @@ const CLIENT_PLATFORMS: Record<ClientPlatform, { suffix: string }> = {
 // the default, which would silently hand a Windows build to a Mac client.
 function resolvePlatform(platform?: string): ClientPlatform {
   if (!platform) return 'windows';
-  if (platform in CLIENT_PLATFORMS) return platform as ClientPlatform;
+  if (Object.hasOwn(CLIENT_PLATFORMS, platform)) return platform as ClientPlatform;
   throw new Error(
     `Unknown platform "${platform}" (expected one of: ${Object.keys(CLIENT_PLATFORMS).join(', ')})`,
   );
@@ -227,22 +231,28 @@ export class ServerService {
     }
   }
 
-  // Path of the version file a platform's release number is published in.
-  // Windows is CalebsModClientVersion.txt, unchanged since before there was a
-  // second platform; macOS is CalebsModClientVersion-mac.txt.
   private versionFilePath(platform: ClientPlatform): string {
-    const { suffix } = CLIENT_PLATFORMS[platform];
+    const { versionSuffix } = CLIENT_PLATFORMS[platform];
     return path.join(
       __dirname,
       '..',
       '..',
-      `CalebsModClientVersion${suffix}.txt`,
+      `CalebsModClientVersion${versionSuffix}.txt`,
     );
   }
 
   async getLatestClientVersion(platform?: string): Promise<string> {
-    const versionFilePath = this.versionFilePath(resolvePlatform(platform));
-    return fs.readFileSync(versionFilePath, 'utf-8').trim();
+    const resolvedPlatform = resolvePlatform(platform);
+    const version = fs
+      .readFileSync(this.versionFilePath(resolvedPlatform), 'utf-8')
+      .trim();
+    if (
+      CLIENT_PLATFORMS[resolvedPlatform].versionSuffix === '-linux' &&
+      version === '0.00'
+    ) {
+      throw new NotFoundException('The Linux client has not been released yet');
+    }
+    return version;
   }
 
   async getLatestClientRelease(platform?: string): Promise<{
@@ -251,23 +261,13 @@ export class ServerService {
     sha256?: string;
   }> {
     const resolvedPlatform = resolvePlatform(platform);
-    const versionFilePath = this.versionFilePath(resolvedPlatform);
-
-    let version: string;
-    try {
-      version = fs.readFileSync(versionFilePath, 'utf-8').trim();
-    } catch (error) {
-      console.error('Error reading version file:', error);
-      throw new Error(
-        `Unable to read client version file for platform ${resolvedPlatform}`,
-      );
-    }
+    const version = await this.getLatestClientVersion(resolvedPlatform);
 
     if (!version || !/^\d+\.\d+$/.test(version)) {
       throw new Error('Invalid version format in version file');
     }
 
-    const fileName = `CalebsModClient-${version}${CLIENT_PLATFORMS[resolvedPlatform].suffix}.zip`;
+    const fileName = `CalebsModClient-${version}${CLIENT_PLATFORMS[resolvedPlatform].archiveSuffix}.zip`;
     const s3Key = `client-releases/${fileName}`;
 
     console.log(

@@ -28,12 +28,16 @@ const (
 	// installed client at a path nothing looks for.
 	ClientExeNameWindows = "CalebsModClient.exe"
 	ClientAppNameDarwin  = "CalebsModClient.app"
+	ClientExeNameLinux   = "CalebsModClient"
 )
 
 // ClientAppName is the name the installed client carries on disk.
 func ClientAppName() string {
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		return ClientAppNameDarwin
+	case "linux":
+		return ClientExeNameLinux
 	}
 	return ClientExeNameWindows
 }
@@ -101,8 +105,11 @@ func InstalledClientPath() (string, error) {
 // which the server resolves to Windows - the behaviour every bootstrapper
 // released before macOS support depends on.
 func ReleasePlatform() string {
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		return "mac"
+	case "linux":
+		return "linux-" + runtime.GOARCH
 	}
 	return ""
 }
