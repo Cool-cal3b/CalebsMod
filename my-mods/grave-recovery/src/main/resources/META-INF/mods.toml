@@ -1,0 +1,23 @@
+modLoader="javafml"
+loaderVersion="[47,48)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="calebs_grave_recovery"
+version="${file.jarVersion}"
+displayName="CalebsMod Grave Recovery"
+displayTest="IGNORE_ALL_VERSION"
+
+[[dependencies.calebs_grave_recovery]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1]"
+ordering="NONE"
+side="SERVER"
+
+[[dependencies.calebs_grave_recovery]]
+modId="simplygraves"
+mandatory=true
+versionRange="[1.20.1-1.1.0-build.18]"
+ordering="AFTER"
+side="SERVER"
