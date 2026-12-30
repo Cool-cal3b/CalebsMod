@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "multichest:block/front-off",
+    "south": "multichest:block/back",
+    "east": "multichest:block/side",
+    "west": "multichest:block/side",
+    "up": "multichest:block/top",
+    "down": "multichest:block/top",
+    "particle": "multichest:block/side"
+  }
+}
